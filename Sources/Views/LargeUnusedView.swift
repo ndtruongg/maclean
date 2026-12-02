@@ -37,8 +37,21 @@ struct LargeUnusedView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Large & Unused Files")
-                            .font(.title.weight(.bold))
+                        HStack(spacing: 10) {
+                            Text("Large & Unused Files")
+                                .font(.title.weight(.bold))
+                            if let scannedAt = state.largeFilesScannedAt {
+                                Label(
+                                    "Cache: \(scannedAt.formatted(date: .abbreviated, time: .shortened))",
+                                    systemImage: "clock.arrow.circlepath"
+                                )
+                                .font(.caption)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.secondary.opacity(0.14), in: Capsule())
+                                .foregroundStyle(.secondary)
+                            }
+                        }
                         Text("Tìm các file cá nhân dung lượng lớn & lâu chưa mở trong Downloads, Desktop, Documents, Movies, Pictures.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)

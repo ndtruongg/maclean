@@ -115,7 +115,7 @@ enum CleanupActionType: String, Codable, Hashable {
     case dockerPrune
 }
 
-struct ScanItem: Identifiable, Hashable {
+struct ScanItem: Identifiable, Hashable, Codable {
     let id: UUID
     let name: String
     let path: String

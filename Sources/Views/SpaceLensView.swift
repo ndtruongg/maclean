@@ -18,9 +18,22 @@ struct SpaceLensView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Space Lens")
-                            .font(.title.weight(.bold))
-                        Text("Bản đồ dung lượng 100% thư mục (kể cả thư mục ẩn) — nhấn vào thư mục để đi sâu vào trong.")
+                        HStack(spacing: 10) {
+                            Text("Space Lens")
+                                .font(.title.weight(.bold))
+                            if let scannedAt = state.spaceLensSnapshot?.scannedAt {
+                                Label(
+                                    "Cache: \(scannedAt.formatted(date: .abbreviated, time: .shortened))",
+                                    systemImage: "clock.arrow.circlepath"
+                                )
+                                .font(.caption)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.secondary.opacity(0.14), in: Capsule())
+                                .foregroundStyle(.secondary)
+                            }
+                        }
+                        Text("Khám phá và quản lý dung lượng các thư mục trên máy.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -34,13 +47,56 @@ struct SpaceLensView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(.red)
+                        .fixedSize()
                     } else {
-                        Button {
-                            state.scanSpaceLens(at: state.spaceLensCurrentPath)
-                        } label: {
-                            Label(state.spaceLensNodes.isEmpty ? "Quét thư mục này" : "Quét lại", systemImage: "arrow.clockwise")
+                        VStack(alignment: .trailing, spacing: 4) {
+                            if state.spaceLensSnapshot != nil {
+                                Menu {
+                                    if state.spaceLensCollapsedDirtyCount > 0 {
+                                        Button("Cập nhật \(state.spaceLensCollapsedDirtyCount) nhánh có thay đổi") {
+                                            state.refreshSpaceLensDirtyBranches()
+                                        }
+                                        Divider()
+                                    }
+                                    Button("Quét lại thư mục hiện tại") {
+                                        state.rescanSpaceLensCurrentFolder()
+                                    }
+                                    Button("Quét lại toàn bộ từ gốc") {
+                                        state.scanSpaceLensFull(at: state.spaceLensSnapshot?.rootPath ?? state.spaceLensCurrentPath)
+                                    }
+                                } label: {
+                                    Label("Quét lại", systemImage: "arrow.clockwise")
+                                } primaryAction: {
+                                    if state.spaceLensCollapsedDirtyCount > 0 {
+                                        state.refreshSpaceLensDirtyBranches()
+                                    } else {
+                                        state.rescanSpaceLensCurrentFolder()
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .fixedSize()
+                            } else {
+                                Button {
+                                    state.scanSpaceLensFull(at: state.spaceLensCurrentPath)
+                                } label: {
+                                    Label("Quét ngay", systemImage: "arrow.clockwise")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .fixedSize()
+                            }
+
+                            if state.spaceLensCollapsedDirtyCount > 0 {
+                                Button {
+                                    state.refreshSpaceLensDirtyBranches()
+                                } label: {
+                                    Text("Có \(state.spaceLensCollapsedDirtyCount) nhánh vừa thay đổi")
+                                        .font(.caption)
+                                        .foregroundStyle(.orange)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Nhấn để chỉ quét lại các nhánh có thay đổi")
+                            }
                         }
-                        .buttonStyle(.borderedProminent)
                     }
                 }
 
@@ -106,7 +162,7 @@ struct SpaceLensView: View {
                     Text("Nhấn \"Quét thư mục này\" để xem toàn bộ thư mục và file chiếm nhiều dung lượng nhất.")
                         .foregroundStyle(.secondary)
                     Button("Quét Home (~) ngay") {
-                        state.scanSpaceLens(at: state.spaceLensCurrentPath)
+                        state.scanSpaceLensFull(at: state.spaceLensCurrentPath)
                     }
                     .buttonStyle(.borderedProminent)
                 }
@@ -120,7 +176,7 @@ struct SpaceLensView: View {
                             maxSiblingBytes: max(1, maxNodeBytes),
                             onOpen: {
                                 if node.isDirectory {
-                                    state.scanSpaceLens(at: node.path)
+                                    state.openSpaceLensPath(node.path)
                                 } else {
                                     QuickLookCoordinator.shared.preview(path: node.path)
                                 }
@@ -169,7 +225,7 @@ struct SpaceLensView: View {
 
     private func quickJumpButton(_ title: String, path: String) -> some View {
         Button(title) {
-            state.scanSpaceLens(at: path)
+            state.openSpaceLensPath(path)
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
@@ -183,7 +239,7 @@ struct SpaceLensView: View {
         panel.allowsMultipleSelection = false
         panel.prompt = "Quét thư mục này"
         if panel.runModal() == .OK, let url = panel.url {
-            state.scanSpaceLens(at: url.path)
+            state.openSpaceLensPath(url.path)
         }
     }
 }

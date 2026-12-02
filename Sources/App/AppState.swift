@@ -9,7 +9,9 @@ final class AppState {
     var hasFullDiskAccess: Bool = SafetyGuard.hasFullDiskAccess()
 
     var systemItems: [ScanItem] = []
+    var systemScannedAt: Date? = nil
     var devItems: [ScanItem] = []
+    var devScannedAt: Date? = nil
 
     var isScanning: Bool = false
     var scanProgressText: String = ""
@@ -28,20 +30,26 @@ final class AppState {
 
     // Phase 2: App Manager
     var installedApps: [InstalledApp] = []
+    var appsScannedAt: Date? = nil
     var appSearchText: String = ""
     var appSortOption: AppSortOption = .largest
     var onlyUnusedApps: Bool = false
     var selectedAppID: UUID? = nil
     var showAppUninstallConfirm: Bool = false
 
-    // Phase 2: Space Lens
+    // Phase 2: Space Lens (with persistent tree cache & FSEvents dirty tracking)
     var spaceLensCurrentPath: String = FileManager.default.homeDirectoryForCurrentUser.path
     var spaceLensNodes: [SpaceNode] = []
+    var spaceLensSnapshot: SpaceLensSnapshot? = nil
+    var spaceLensDirtyPaths: Set<String> = []
     var pendingSpaceLensTrashNode: SpaceNode? = nil
     var showSpaceLensTrashConfirm: Bool = false
 
+    private var directoryWatcher: DirectoryWatcher?
+
     // Phase 2: Large & Unused Files
     var largeFiles: [LargeFileItem] = []
+    var largeFilesScannedAt: Date? = nil
     var largeFileMinSizeMB: Int = 50
     var largeFileMinAgeDays: Int = 0
     var largeFileKindFilter: LargeFileKind = .all
@@ -71,6 +79,44 @@ final class AppState {
 
         Task {
             self.cleanupHistory = await SafeCleaner.shared.loadHistory()
+            if let tabsCache = await ScanCacheStore.shared.load() {
+                self.systemItems = tabsCache.systemItems
+                self.systemScannedAt = tabsCache.systemScannedAt
+                self.devItems = tabsCache.devItems
+                self.devScannedAt = tabsCache.devScannedAt
+                self.installedApps = tabsCache.installedApps
+                self.appsScannedAt = tabsCache.appsScannedAt
+                if self.selectedAppID == nil {
+                    self.selectedAppID = tabsCache.installedApps.first?.id
+                }
+                self.largeFiles = tabsCache.largeFiles
+                self.largeFilesScannedAt = tabsCache.largeFilesScannedAt
+            }
+            if let cached = await SpaceLensCacheStore.shared.load() {
+                self.spaceLensSnapshot = cached
+                self.spaceLensCurrentPath = cached.rootPath
+                self.spaceLensNodes = SpaceLensScanner.uiNodes(
+                    from: cached.rootNode,
+                    customExclusions: self.customExclusions
+                )
+                self.startWatchingSpaceLensRoot(cached.rootPath)
+            }
+        }
+    }
+
+    private func persistTabsCache() {
+        let snapshot = TabsScanCache(
+            systemItems: systemItems,
+            systemScannedAt: systemScannedAt,
+            devItems: devItems,
+            devScannedAt: devScannedAt,
+            installedApps: installedApps,
+            appsScannedAt: appsScannedAt,
+            largeFiles: largeFiles,
+            largeFilesScannedAt: largeFilesScannedAt
+        )
+        Task {
+            await ScanCacheStore.shared.save(snapshot)
         }
     }
 
@@ -123,6 +169,7 @@ final class AppState {
 
             if Task.isCancelled { return }
             self.systemItems = sysResults
+            self.systemScannedAt = Date()
 
             let devResults = await Task.detached(priority: .userInitiated) {
                 await DevUniversalScanner.scan(
@@ -136,9 +183,11 @@ final class AppState {
 
             if Task.isCancelled { return }
             self.devItems = devResults
+            self.devScannedAt = Date()
             self.diskInfo = DiskMetrics.currentVolumeInfo()
             self.isScanning = false
             self.scanProgressText = "Hoàn tất Smart Scan!"
+            self.persistTabsCache()
         }
     }
 
@@ -157,9 +206,11 @@ final class AppState {
 
             if Task.isCancelled { return }
             self.systemItems = results
+            self.systemScannedAt = Date()
             self.diskInfo = DiskMetrics.currentVolumeInfo()
             self.isScanning = false
             self.scanProgressText = ""
+            self.persistTabsCache()
         }
     }
 
@@ -184,9 +235,11 @@ final class AppState {
 
             if Task.isCancelled { return }
             self.devItems = results
+            self.devScannedAt = Date()
             self.diskInfo = DiskMetrics.currentVolumeInfo()
             self.isScanning = false
             self.scanProgressText = ""
+            self.persistTabsCache()
         }
     }
 
@@ -236,6 +289,7 @@ final class AppState {
         } else {
             systemItems.removeAll { cleanedIDs.contains($0.id) }
         }
+        persistTabsCache()
 
         cleanupHistory = await SafeCleaner.shared.loadHistory()
         diskInfo = DiskMetrics.currentVolumeInfo()
@@ -258,6 +312,7 @@ final class AppState {
         let cleanedIDs = Set(itemsToClean.map(\.id))
         systemItems.removeAll { cleanedIDs.contains($0.id) }
         devItems.removeAll { cleanedIDs.contains($0.id) }
+        persistTabsCache()
 
         cleanupHistory = await SafeCleaner.shared.loadHistory()
         diskInfo = DiskMetrics.currentVolumeInfo()
@@ -283,11 +338,13 @@ final class AppState {
 
             if Task.isCancelled { return }
             self.installedApps = results
+            self.appsScannedAt = Date()
             if self.selectedAppID == nil {
                 self.selectedAppID = results.first?.id
             }
             self.isScanning = false
             self.scanProgressText = ""
+            self.persistTabsCache()
         }
     }
 
@@ -352,6 +409,7 @@ final class AppState {
         } else {
             installedApps[appIdx].associatedFiles.removeAll { $0.isSelected }
         }
+        persistTabsCache()
 
         cleanupHistory = await SafeCleaner.shared.loadHistory()
         diskInfo = DiskMetrics.currentVolumeInfo()
@@ -360,7 +418,12 @@ final class AppState {
         isCleaning = false
     }
 
-    // MARK: - Phase 2: Space Lens Actions
+    // MARK: - Phase 2: Space Lens Actions (Persistent Cache + FSEvents + Incremental Rescan)
+
+    var spaceLensCollapsedDirtyCount: Int {
+        guard let root = spaceLensSnapshot?.rootPath, !spaceLensDirtyPaths.isEmpty else { return 0 }
+        return SpaceLensScanner.collapseDirtyPaths(spaceLensDirtyPaths, under: root).count
+    }
 
     var canNavigateSpaceLensUp: Bool {
         spaceLensCurrentPath != "/"
@@ -368,27 +431,134 @@ final class AppState {
 
     func navigateSpaceLensUp() {
         let parent = URL(fileURLWithPath: spaceLensCurrentPath).deletingLastPathComponent().path
-        scanSpaceLens(at: parent)
+        openSpaceLensPath(parent)
     }
 
-    func scanSpaceLens(at path: String) {
+    private func startWatchingSpaceLensRoot(_ rootPath: String) {
+        if directoryWatcher == nil {
+            directoryWatcher = DirectoryWatcher { [weak self] changedPaths in
+                Task { @MainActor [weak self] in
+                    guard let self, !self.isScanning else { return }
+                    for p in changedPaths {
+                        self.spaceLensDirtyPaths.insert(p)
+                    }
+                }
+            }
+        }
+        directoryWatcher?.start(watching: rootPath)
+    }
+
+    /// Opens a directory instantaneously from cache if available; otherwise scans only what is missing.
+    func openSpaceLensPath(_ path: String) {
+        let normalized = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL.path
+        spaceLensCurrentPath = normalized
+
+        // 1. Instant 0ms cache hit if this node's children are already in the cached tree
+        if let snapshot = spaceLensSnapshot,
+           let cachedNode = snapshot.node(at: normalized),
+           cachedNode.children != nil {
+            spaceLensNodes = SpaceLensScanner.uiNodes(from: cachedNode, customExclusions: customExclusions)
+            return
+        }
+
+        // 2. If inside the cached root (just deeper than cached depth), scan ONLY this subfolder and splice it in
+        if let snapshot = spaceLensSnapshot,
+           (normalized == snapshot.rootPath || normalized.hasPrefix(snapshot.rootPath + "/")) {
+            rescanSpaceLensCurrentFolder()
+            return
+        }
+
+        // 3. Outside cached root (or no cache yet): perform a full tree scan at this root
+        scanSpaceLensFull(at: normalized)
+    }
+
+    /// Performs a full parallel `fts_open` tree scan at `path`, saves cache to disk, and starts FSEvents watcher.
+    func scanSpaceLensFull(at path: String? = nil) {
         scanTask?.cancel()
         isScanning = true
-        spaceLensCurrentPath = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL.path
+        let target = URL(fileURLWithPath: ((path ?? spaceLensCurrentPath) as NSString).expandingTildeInPath).standardizedFileURL.path
+        spaceLensCurrentPath = target
         spaceLensNodes = []
-        scanProgressText = "Đang đo dung lượng \(spaceLensCurrentPath)..."
-        let targetPath = spaceLensCurrentPath
+        scanProgressText = "Đang quét nhanh toàn bộ cây thư mục \(URL(fileURLWithPath: target).lastPathComponent)..."
         let exclusions = customExclusions
 
         scanTask = Task {
-            let results = await Task.detached(priority: .userInitiated) {
-                await SpaceLensScanner.scanDirectory(at: targetPath, customExclusions: exclusions) { msg in
+            let snapshot = await Task.detached(priority: .userInitiated) {
+                await SpaceLensScanner.scanFullTree(at: target) { msg in
                     Task { @MainActor in self.scanProgressText = msg }
                 }
             }.value
 
             if Task.isCancelled { return }
-            self.spaceLensNodes = results
+            self.spaceLensSnapshot = snapshot
+            self.spaceLensDirtyPaths.removeAll()
+            self.spaceLensNodes = SpaceLensScanner.uiNodes(from: snapshot.rootNode, customExclusions: exclusions)
+            self.diskInfo = DiskMetrics.currentVolumeInfo()
+            self.isScanning = false
+            self.scanProgressText = ""
+            self.startWatchingSpaceLensRoot(snapshot.rootPath)
+            await SpaceLensCacheStore.shared.save(snapshot)
+        }
+    }
+
+    /// Incrementally rescans ONLY the branches reported as dirty by macOS `FSEvents`.
+    func refreshSpaceLensDirtyBranches() {
+        guard let currentSnapshot = spaceLensSnapshot, !spaceLensDirtyPaths.isEmpty else { return }
+        scanTask?.cancel()
+        isScanning = true
+        let dirty = spaceLensDirtyPaths
+        let currentPath = spaceLensCurrentPath
+        let exclusions = customExclusions
+        scanProgressText = "Đang cập nhật các thư mục có thay đổi..."
+
+        scanTask = Task {
+            let updated = await Task.detached(priority: .userInitiated) {
+                await SpaceLensScanner.rescanDirtyBranches(dirtyPaths: dirty, in: currentSnapshot) { msg in
+                    Task { @MainActor in self.scanProgressText = msg }
+                }
+            }.value
+
+            if Task.isCancelled { return }
+            self.spaceLensSnapshot = updated
+            self.spaceLensDirtyPaths.removeAll()
+            if let node = updated.node(at: currentPath), node.children != nil {
+                self.spaceLensNodes = SpaceLensScanner.uiNodes(from: node, customExclusions: exclusions)
+            } else {
+                self.spaceLensCurrentPath = updated.rootPath
+                self.spaceLensNodes = SpaceLensScanner.uiNodes(from: updated.rootNode, customExclusions: exclusions)
+            }
+            self.diskInfo = DiskMetrics.currentVolumeInfo()
+            self.isScanning = false
+            self.scanProgressText = ""
+            await SpaceLensCacheStore.shared.save(updated)
+        }
+    }
+
+    /// Rescans ONLY the currently viewed folder (works at any depth, including depth 4+) and updates cache if present.
+    func rescanSpaceLensCurrentFolder() {
+        let target = spaceLensCurrentPath
+        scanTask?.cancel()
+        isScanning = true
+        spaceLensNodes = []
+        let exclusions = customExclusions
+        scanProgressText = "Đang quét \(URL(fileURLWithPath: target).lastPathComponent)..."
+
+        scanTask = Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                await SpaceLensScanner.scanSingleFolder(at: target, customExclusions: exclusions) { msg in
+                    Task { @MainActor in self.scanProgressText = msg }
+                }
+            }.value
+
+            if Task.isCancelled { return }
+            self.spaceLensNodes = result.uiNodes
+            if var snapshot = self.spaceLensSnapshot,
+               (target == snapshot.rootPath || target.hasPrefix(snapshot.rootPath + "/")) {
+                snapshot.splice(subtree: result.treeNode)
+                self.spaceLensSnapshot = snapshot
+                await SpaceLensCacheStore.shared.save(snapshot)
+            }
+            self.spaceLensDirtyPaths = self.spaceLensDirtyPaths.filter { !$0.hasPrefix(target) }
             self.diskInfo = DiskMetrics.currentVolumeInfo()
             self.isScanning = false
             self.scanProgressText = ""
@@ -412,6 +582,11 @@ final class AppState {
         )
         if result.succeededCount > 0 {
             spaceLensNodes.removeAll { $0.id == node.id }
+            if var snapshot = spaceLensSnapshot {
+                snapshot.removePath(node.path)
+                spaceLensSnapshot = snapshot
+                await SpaceLensCacheStore.shared.save(snapshot)
+            }
         }
         cleanupHistory = await SafeCleaner.shared.loadHistory()
         diskInfo = DiskMetrics.currentVolumeInfo()
@@ -438,8 +613,10 @@ final class AppState {
 
             if Task.isCancelled { return }
             self.largeFiles = results
+            self.largeFilesScannedAt = Date()
             self.isScanning = false
             self.scanProgressText = ""
+            self.persistTabsCache()
         }
     }
 
@@ -471,6 +648,7 @@ final class AppState {
         )
         let ids = Set(selected.map(\.id))
         largeFiles.removeAll { ids.contains($0.id) }
+        persistTabsCache()
         cleanupHistory = await SafeCleaner.shared.loadHistory()
         diskInfo = DiskMetrics.currentVolumeInfo()
         lastCleanupResult = result

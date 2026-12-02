@@ -34,8 +34,21 @@ struct AppManagerView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("App Manager & Deep Uninstaller")
-                            .font(.title.weight(.bold))
+                        HStack(spacing: 10) {
+                            Text("App Manager & Deep Uninstaller")
+                                .font(.title.weight(.bold))
+                            if let scannedAt = state.appsScannedAt {
+                                Label(
+                                    "Cache: \(scannedAt.formatted(date: .abbreviated, time: .shortened))",
+                                    systemImage: "clock.arrow.circlepath"
+                                )
+                                .font(.caption)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.secondary.opacity(0.14), in: Capsule())
+                                .foregroundStyle(.secondary)
+                            }
+                        }
                         Text("Quản lý ứng dụng đã cài, tính dung lượng thực tế kèm file liên kết trong ~/Library và phát hiện app lâu chưa mở.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)

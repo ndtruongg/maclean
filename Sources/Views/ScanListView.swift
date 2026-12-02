@@ -46,8 +46,21 @@ struct ScanListView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(title)
-                            .font(.title.weight(.bold))
+                        HStack(spacing: 10) {
+                            Text(title)
+                                .font(.title.weight(.bold))
+                            if let scannedAt = isDev ? state.devScannedAt : state.systemScannedAt {
+                                Label(
+                                    "Cache: \(scannedAt.formatted(date: .abbreviated, time: .shortened))",
+                                    systemImage: "clock.arrow.circlepath"
+                                )
+                                .font(.caption)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.secondary.opacity(0.14), in: Capsule())
+                                .foregroundStyle(.secondary)
+                            }
+                        }
                         Text(subtitle)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)

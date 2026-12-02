@@ -3,7 +3,7 @@ import SwiftUI
 
 // MARK: - App Manager Models
 
-struct AppAssociatedFile: Identifiable, Hashable {
+struct AppAssociatedFile: Identifiable, Hashable, Codable {
     let id: UUID
     let path: String
     let locationLabel: String
@@ -23,7 +23,7 @@ struct AppAssociatedFile: Identifiable, Hashable {
     }
 }
 
-struct InstalledApp: Identifiable, Hashable {
+struct InstalledApp: Identifiable, Hashable, Codable {
     let id: UUID
     let name: String
     let bundleIdentifier: String?
@@ -102,7 +102,7 @@ struct SpaceNode: Identifiable, Hashable {
 
 // MARK: - Large & Unused Models
 
-enum LargeFileKind: String, CaseIterable, Identifiable {
+enum LargeFileKind: String, CaseIterable, Identifiable, Codable {
     case all = "Tất cả"
     case video = "Video"
     case diskImage = "Disk Images"
@@ -139,7 +139,7 @@ enum LargeFileKind: String, CaseIterable, Identifiable {
     }
 }
 
-struct LargeFileItem: Identifiable, Hashable {
+struct LargeFileItem: Identifiable, Hashable, Codable {
     let id: UUID
     let name: String
     let path: String

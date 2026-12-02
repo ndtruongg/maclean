@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 enum DiskMetrics {
@@ -21,48 +22,47 @@ enum DiskMetrics {
         )
     }
 
-    /// Computes actual allocated disk size for a file or directory, skipping symlinks.
+    /// Ultra-fast allocated disk size using POSIX `fts_open` (no URL object allocation per file).
+    /// Reads actual APFS allocated blocks (`st_blocks * 512`), skipping symlinks.
     static func allocatedSize(at url: URL) -> Int64 {
-        let fm = FileManager.default
-        let keys: Set<URLResourceKey> = [
-            .isRegularFileKey,
-            .isSymbolicLinkKey,
-            .totalFileAllocatedSizeKey,
-            .fileAllocatedSizeKey,
-            .fileSizeKey
-        ]
+        allocatedSize(atPath: url.path)
+    }
 
-        guard let rootValues = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey, .fileSizeKey]) else {
-            return 0
+    static func allocatedSize(atPath path: String) -> Int64 {
+        var st = stat()
+        guard lstat(path, &st) == 0 else { return 0 }
+        let mode = st.st_mode & S_IFMT
+        if mode == S_IFLNK { return 0 }
+        if mode != S_IFDIR {
+            return Int64(st.st_blocks) * 512
         }
 
-        if rootValues.isSymbolicLink == true {
-            return 0
-        }
-
-        if rootValues.isDirectory != true {
-            return Int64(rootValues.totalFileAllocatedSize ?? rootValues.fileSize ?? 0)
-        }
-
-        guard let enumerator = fm.enumerator(
-            at: url,
-            includingPropertiesForKeys: Array(keys),
-            options: [.skipsPackageDescendants],
-            errorHandler: { _, _ in true }
-        ) else {
-            return 0
-        }
-
-        var total: Int64 = 0
-        for case let fileURL as URL in enumerator {
-            if Task.isCancelled { break }
-            guard let vals = try? fileURL.resourceValues(forKeys: keys) else { continue }
-            if vals.isSymbolicLink == true { continue }
-            if vals.isRegularFile == true {
-                total += Int64(vals.totalFileAllocatedSize ?? vals.fileAllocatedSize ?? vals.fileSize ?? 0)
+        return path.withCString { cPath -> Int64 in
+            var paths: [UnsafeMutablePointer<CChar>?] = [strdup(cPath), nil]
+            defer {
+                if let p = paths[0] { free(p) }
             }
+            guard let tree = fts_open(&paths, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, nil) else {
+                return 0
+            }
+            defer { fts_close(tree) }
+
+            var total: Int64 = 0
+            var counter = 0
+            while let entry = fts_read(tree) {
+                counter &+= 1
+                if (counter & 4095) == 0 && Task.isCancelled {
+                    break
+                }
+                let info = Int32(entry.pointee.fts_info)
+                if info == FTS_F {
+                    if let statp = entry.pointee.fts_statp {
+                        total += Int64(statp.pointee.st_blocks) * 512
+                    }
+                }
+            }
+            return total
         }
-        return total
     }
 
     static func modificationDate(at url: URL) -> Date? {
